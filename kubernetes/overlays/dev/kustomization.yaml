@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: application
+
+resources:
+  - ../../workloads
+
+images:
+  - name: platform-frontend
+    newName: 390402543916.dkr.ecr.us-east-1.amazonaws.com/platform/dev/frontend
+    digest: sha256:581dd7d7351405805cd01eaf8386c391c3d3b019c91e054092ebc9085986abae
+
+  - name: platform-backend
+    newName: 390402543916.dkr.ecr.us-east-1.amazonaws.com/platform/dev/backend
+    digest: sha256:27c50cae9fde7e521e8923b7b2f0f8b978e59894d3caf3622a53b211d2eb8ddc
+
+configMapGenerator:
+  - name: backend-config
+    literals:
+      - AWS_REGION=us-east-1
+      - AWS_DEFAULT_REGION=us-east-1
+      - AWS_EC2_METADATA_DISABLED=true
+      - DB_SECRET_ID=platform/dev/backend/database
+      - ASSETS_BUCKET=platform-dev-assets-390402543916-us-east-1
+      - DB_SSL_CERT=/certs/global-bundle.pem

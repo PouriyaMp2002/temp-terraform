@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: Pod
+
+metadata:
+  name: backend-identity-test
+  namespace: application
+
+  labels:
+    app: backend-identity-test
+    network-access: database
+
+spec:
+  serviceAccountName: backend-sa
+
+  restartPolicy: Never
+
+  containers:
+    - name: aws-cli
+
+      image: public.ecr.aws/aws-cli/aws-cli:latest
+
+      command:
+        - /bin/sh
+        - -c
+        - sleep 3600
+
+      env:
+        - name: AWS_REGION
+          value: us-east-1
+
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+
+        - name: AWS_PAGER
+          value: ""
+
+        - name: AWS_EC2_METADATA_DISABLED
+          value: "true"
+
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+
+        limits:
+          cpu: 250m
+          memory: 256Mi

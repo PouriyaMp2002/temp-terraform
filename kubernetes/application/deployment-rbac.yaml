@@ -1,0 +1,43 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+
+metadata:
+  name: release-deployer
+  namespace: application
+
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["frontend", "backend"]
+    verbs: ["get", "patch", "update"]
+
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["get", "create"]
+
+---
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+
+metadata:
+  name: release-deployer
+  namespace: application
+
+subjects:
+  - kind: Group
+    name: platform-release-deployer
+    apiGroup: rbac.authorization.k8s.io
+
+roleRef:
+  kind: Role
+  name: release-deployer
+  apiGroup: rbac.authorization.k8s.io

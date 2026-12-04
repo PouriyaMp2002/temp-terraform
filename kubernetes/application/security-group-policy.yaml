@@ -1,0 +1,15 @@
+apiVersion: vpcresources.k8s.aws/v1beta1
+kind: SecurityGroupPolicy
+
+metadata:
+  name: backend-database-access
+  namespace: application
+
+spec:
+  podSelector:
+    matchLabels:
+      network-access: database
+
+  securityGroups:
+    groupIds:
+      - REPLACE_BACKEND_SG_ID

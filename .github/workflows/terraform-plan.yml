@@ -1,0 +1,78 @@
+name: Terraform Development Plan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-development-plan
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  PROJECT_DIR: ${{ vars.PLATFORM_PROJECT_DIR || '.' }}
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Authenticate to AWS
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Restore Terraform inputs
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          TFVARS_BUNDLE: ${{ secrets.DEV_TFVARS_BUNDLE }}
+        run: |
+          test -n "$TFVARS_BUNDLE"
+
+          printf '%s' "$TFVARS_BUNDLE" \
+            | base64 --decode \
+            | tar -xzf -
+
+      - name: Plan AWS infrastructure
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+
+          for STACK in network security data platform
+          do
+            DIR="environments/dev/$STACK"
+
+            terraform -chdir="$DIR" init \
+              -input=false
+
+            terraform -chdir="$DIR" plan \
+              -input=false \
+              -lock-timeout=60s \
+              -no-color
+          done
+
+      - name: Remove private inputs
+        if: always()
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          for STACK in network security data platform
+          do
+            rm -f "environments/dev/$STACK/terraform.tfvars"
+          done

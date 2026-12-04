@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: frontend
+  namespace: application
+
+  annotations:
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+
+spec:
+  type: ClusterIP
+
+  selector:
+    app: frontend
+
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+
+---
+
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: backend
+  namespace: application
+
+  labels:
+    app: backend
+
+  annotations:
+    alb.ingress.kubernetes.io/healthcheck-path: /api/health/ready
+
+spec:
+  type: ClusterIP
+
+  selector:
+    app: backend
+
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+
+    - name: metrics
+      port: 9091
+      targetPort: 9091

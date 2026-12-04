@@ -1,0 +1,21 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+
+metadata:
+  name: ecommerce-backend
+  namespace: monitoring
+
+spec:
+  namespaceSelector:
+    matchNames:
+      - application
+
+  selector:
+    matchLabels:
+      app: backend
+
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

@@ -1,0 +1,61 @@
+name: Check Production OIDC Subject
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  identity:
+    if: github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-24.04
+    environment: production
+
+    steps:
+      - name: Inspect OIDC subject
+        run: |
+          node <<'EOF'
+          async function main() {
+            const url = new URL(
+              process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+            );
+
+            url.searchParams.set(
+              "audience",
+              "sts.amazonaws.com"
+            );
+
+            const response = await fetch(url, {
+              headers: {
+                Authorization:
+                  `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`
+              }
+            });
+
+            if (!response.ok) {
+              throw new Error("OIDC request failed");
+            }
+
+            const { value } = await response.json();
+
+            const claims = JSON.parse(
+              Buffer.from(
+                value.split(".")[1],
+                "base64url"
+              ).toString()
+            );
+
+            console.log("Subject:", claims.sub);
+            console.log("Audience:", claims.aud);
+            console.log("Owner ID:", claims.repository_owner_id);
+            console.log("Repository ID:", claims.repository_id);
+          }
+
+          main().catch(error => {
+            console.error(error);
+            process.exit(1);
+          });
+          EOF

@@ -1,0 +1,70 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: platform-infrastructure-alerts
+  namespace: monitoring
+
+spec:
+  groups:
+    - name: platform.infrastructure
+
+      rules:
+        - alert: ApplicationDeploymentUnavailable
+
+          expr: |
+            max by (namespace, deployment) (
+              kube_deployment_spec_replicas{
+                namespace="application"
+              }
+            )
+            >
+            max by (namespace, deployment) (
+              kube_deployment_status_replicas_available{
+                namespace="application"
+              }
+            )
+
+          for: 5m
+
+          labels:
+            severity: warning
+
+          annotations:
+            summary: "Application replicas unavailable"
+            description: "{{ $labels.deployment }} has fewer available replicas than requested."
+
+        - alert: ApplicationPodRestarting
+
+          expr: |
+            increase(
+              kube_pod_container_status_restarts_total{
+                namespace="application"
+              }[10m]
+            ) > 3
+
+          for: 2m
+
+          labels:
+            severity: warning
+
+          annotations:
+            summary: "Container restarting frequently"
+            description: "Pod {{ $labels.pod }} has restarted repeatedly."
+
+        - alert: KubernetesNodeNotReady
+
+          expr: |
+            kube_node_status_condition{
+              condition="Ready",
+              status="true"
+            } == 0
+
+          for: 5m
+
+          labels:
+            severity: critical
+
+          annotations:
+            summary: "Kubernetes node is not ready"
+            description: "Node {{ $labels.node }} is unavailable."

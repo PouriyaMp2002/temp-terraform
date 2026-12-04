@@ -1,0 +1,90 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: ecommerce-application-rules
+  namespace: monitoring
+
+  labels:
+    release: monitoring
+
+spec:
+  groups:
+    - name: ecommerce.application
+
+      rules:
+        - alert: BackendUnavailable
+          expr: |
+            (
+              sum(up{
+                namespace="application",
+                service=~"backend|backend-metrics"
+              }) == 0
+            )
+            or
+            absent(up{
+              namespace="application",
+              service=~"backend|backend-metrics"
+            })
+          for: 2m
+
+          labels:
+            severity: critical
+
+          annotations:
+            summary: "Backend metrics targets unavailable"
+
+        - alert: BackendHighErrorRate
+          expr: |
+            (
+              sum(rate(http_requests_total{
+                namespace="application",
+                status=~"5.."
+              }[5m]))
+              /
+              sum(rate(http_requests_total{
+                namespace="application"
+              }[5m]))
+            ) > 0.05
+          for: 5m
+
+          labels:
+            severity: warning
+
+          annotations:
+            summary: "Backend HTTP error rate exceeds 5%"
+
+        - alert: BackendHighLatency
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (le) (
+                rate(http_request_duration_seconds_bucket{
+                  namespace="application"
+                }[5m])
+              )
+            ) > 1
+          for: 5m
+
+          labels:
+            severity: warning
+
+          annotations:
+            summary: "Backend P95 latency exceeds one second"
+
+        - alert: ApplicationReplicasUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="application"
+            }
+            <
+            kube_deployment_spec_replicas{
+              namespace="application"
+            }
+          for: 5m
+
+          labels:
+            severity: warning
+
+          annotations:
+            summary: "Application replicas are unavailable"

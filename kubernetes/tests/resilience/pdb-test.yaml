@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: pdb-test
+  namespace: default
+
+spec:
+  replicas: 1
+
+  selector:
+    matchLabels:
+      app: pdb-test
+
+  template:
+    metadata:
+      labels:
+        app: pdb-test
+
+    spec:
+      automountServiceAccountToken: false
+
+      containers:
+        - name: nginx
+          image: nginx:1.28-alpine
+
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+
+            limits:
+              cpu: 200m
+              memory: 128Mi
+
+---
+
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+
+metadata:
+  name: pdb-test
+  namespace: default
+
+spec:
+  minAvailable: 1
+
+  selector:
+    matchLabels:
+      app: pdb-test

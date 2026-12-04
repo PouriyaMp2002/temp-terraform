@@ -1,0 +1,36 @@
+name: Terraform CI
+
+on:
+  pull_request:
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_DIR: ${{ vars.PLATFORM_PROJECT_DIR || '.' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Terraform checks
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: bash scripts/ci/terraform-check.sh

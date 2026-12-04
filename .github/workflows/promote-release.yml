@@ -1,0 +1,173 @@
+name: Promote Release to Production ECR
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Approved development release tag
+        required: true
+        type: string
+      promote_only:
+        description: First deployment only - copy images without deploying
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: platform-production-promotion
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  PROJECT_DIR: ${{ vars.PLATFORM_PROJECT_DIR || '.' }}
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Verify successful development deployment
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: bash scripts/ci/verify-dev-release.sh "$IMAGE_TAG"
+
+      - name: Authenticate to AWS
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_PROMOTION_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install image copy tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+
+      - name: Validate approved development images
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          bash scripts/ci/scan-images.sh dev "$IMAGE_TAG"
+
+      - name: Promote exact images
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account --output text)
+
+          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+
+          aws ecr get-login-password \
+            --region "$AWS_REGION" | \
+            skopeo login \
+              --username AWS \
+              --password-stdin "$REGISTRY"
+
+          for SERVICE in frontend backend
+          do
+            DIGEST=$(aws ecr describe-images \
+              --repository-name "platform/dev/$SERVICE" \
+              --image-ids imageTag="$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)
+
+            if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then exit 1; fi
+            # Immutable tags allow a safe retry after a partial promotion.
+            if EXISTING=$(aws ecr describe-images \
+              --repository-name "platform/prod/$SERVICE" \
+              --image-ids imageTag="$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' --output text 2>ecr-error.txt); then
+              test "$EXISTING" = "$DIGEST"
+            elif grep -q 'ImageNotFoundException' ecr-error.txt; then
+              skopeo copy --all --preserve-digests \
+                "docker://$REGISTRY/platform/dev/$SERVICE@$DIGEST" \
+                "docker://$REGISTRY/platform/prod/$SERVICE:$IMAGE_TAG"
+            else
+              cat ecr-error.txt; exit 1
+            fi
+            rm -f ecr-error.txt
+
+            PROD_DIGEST=$(aws ecr describe-images \
+              --repository-name "platform/prod/$SERVICE" \
+              --image-ids imageTag="$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)
+
+            test "$DIGEST" = "$PROD_DIGEST"
+          done
+
+      - name: Verify production image security
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          bash scripts/ci/scan-images.sh prod "$IMAGE_TAG"
+
+  deploy:
+    name: Deploy production release
+    needs: promote
+    if: github.ref == 'refs/heads/main' && !inputs.promote_only
+    environment: production
+    runs-on:
+      - codebuild-platform-prod-deploy-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Authenticate to AWS
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Install kubectl
+        run: |
+          set -euo pipefail
+
+          VERSION="v1.36.5"
+
+          curl -fsSLo kubectl \
+            "https://dl.k8s.io/release/$VERSION/bin/linux/amd64/kubectl"
+
+          curl -fsSLo kubectl.sha256 \
+            "https://dl.k8s.io/release/$VERSION/bin/linux/amd64/kubectl.sha256"
+
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" \
+            | sha256sum --check
+
+          mkdir -p "$HOME/.local/bin"
+
+          install -m 0755 kubectl "$HOME/.local/bin/kubectl"
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify tools
+        run: |
+          aws --version
+          kubectl version --client
+          jq --version
+
+      - name: Deploy release
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: bash scripts/ci/deploy-release.sh prod "$IMAGE_TAG"

@@ -1,0 +1,165 @@
+name: Build Platform Images
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - main
+    paths:
+      - "**/applications/**"
+      - "**/scripts/ci/**"
+      - ".github/workflows/build-platform-images.yml"
+      - ".github/workflows/deploy-platform.yml"
+
+concurrency:
+  group: platform-development-build-and-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+  PROJECT_DIR: ${{ vars.PLATFORM_PROJECT_DIR || '.' }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-24.04
+
+    timeout-minutes: 30
+
+    outputs:
+      image_tag: ${{ steps.release.outputs.image_tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test backend
+        working-directory: ${{ env.PROJECT_DIR }}/applications/backend
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate frontend
+        working-directory: ${{ env.PROJECT_DIR }}/applications/frontend
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+          npm run build
+
+      - name: Authenticate to AWS
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Generate release identifier
+        id: release
+        run: |
+          IMAGE_TAG="sha-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to ECR
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account --output text)
+
+          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+
+          echo "REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
+
+          aws ecr get-login-password \
+            --region "$AWS_REGION" \
+            | docker login \
+                --username AWS \
+                --password-stdin "$REGISTRY"
+
+      - name: Build and push images
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+
+          for SERVICE in frontend backend
+          do
+            IMAGE="$REGISTRY/platform/dev/$SERVICE:$IMAGE_TAG"
+
+            docker buildx build \
+              --platform linux/amd64 \
+              --pull \
+              --provenance=false \
+              --sbom=false \
+              --tag "$IMAGE" \
+              --push \
+              "applications/$SERVICE"
+          done
+
+      - name: Security gate
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          bash scripts/ci/scan-images.sh dev "$IMAGE_TAG"
+
+      - name: Record release
+        run: |
+          echo "## Built and scanned development release" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Tag: $IMAGE_TAG" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+          for SERVICE in frontend backend
+          do
+            DIGEST=$(aws ecr describe-images \
+              --repository-name "platform/dev/$SERVICE" \
+              --image-ids imageTag="$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)
+
+            echo "$SERVICE: $DIGEST" \
+              >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Logout from ECR
+        if: always()
+        run: |
+          if [ -n "${REGISTRY:-}" ]; then
+            docker logout "$REGISTRY"
+          fi
+
+
+  deploy:
+    needs: build
+    if: >-
+      vars.CD_ENABLED == 'true' &&
+      github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      id-token: write
+
+    uses: ./.github/workflows/deploy-platform.yml
+
+    with:
+      image_tag: ${{ needs.build.outputs.image_tag }}
